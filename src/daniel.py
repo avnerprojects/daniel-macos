@@ -1,18 +1,23 @@
 import os
 import sys
 import json
+import math
 import socket
 import time
 import threading
 import ctypes
 import tkinter as tk
+import tkinter.font as tkfont
 
 import numpy as np
 import websocket
 
 import algorithm
+import macos_window
+import osu_lazer
 import osu_memory
 from graph_fast import FastGraph
+from settings import Settings
 
 
 def resource_path(relative_path):
@@ -39,7 +44,8 @@ _OSU_TIMEOUT = 1.0
 MODE_COMPACT = 0
 MODE_STATISTICS = 1
 MODE_FULL = 2
-MODE_NAMES = ["compact", "statistics", "full"]
+MODE_SETTINGS = 3  # opened from the other views, not part of the Tab cycle
+MODE_NAMES = ["compact", "statistics", "full", "settings"]
 
 GRAPH_HEIGHT = 250
 BAR_HEIGHT = 120
@@ -48,26 +54,47 @@ WINDOW_WIDTH = 650
 COMPACT_HEIGHT = 65
 STATISTICS_HEIGHT = 120
 FULL_HEIGHT = GRAPH_HEIGHT + BAR_HEIGHT
+SETTINGS_HEIGHT = 250
 
 COMPACT_WIDTH = 550
 STATISTICS_WIDTH = 650
 FULL_WIDTH = 650
+SETTINGS_WIDTH = 650
 
 MODE_HEIGHTS = {
     MODE_COMPACT: COMPACT_HEIGHT,
     MODE_STATISTICS: STATISTICS_HEIGHT,
     MODE_FULL: FULL_HEIGHT,
+    MODE_SETTINGS: SETTINGS_HEIGHT,
 }
 MODE_WIDTHS = {
     MODE_COMPACT: COMPACT_WIDTH,
     MODE_STATISTICS: STATISTICS_WIDTH,
     MODE_FULL: FULL_WIDTH,
+    MODE_SETTINGS: SETTINGS_WIDTH,
 }
+
+# the sizes above are what each view opens at; it can be resized down to this fraction of them.
+MIN_VIEW_SCALE = 0.5
+RESIZE_REDRAW_MS = 40
+# how often to check whether the window should be hidden.
+ACTIVITY_CHECK_MS = 50
+RESIZE_SETTLE_S = 0.3
+
+TITLE = "Daniel by TheBagelOfMan"
+TITLE_NO_MODS = "Daniel - to detect mods, quit osu! then press O here"
+# how long osu!'s local feed gets to answer before the title says it is off.
+NO_MODS_AFTER_S = 5.0
 
 BG_COLOR = "#000000"
 PREFIX_FILL = "#FFFFFF"
+RATE_FILL = "#FFD84D"
+DIM_FILL = "#888888"
+SWITCH_ON = "#34C759"
+SWITCH_OFF = "#3A3A3C"
 
-FONT_SCALE = float(os.environ.get("DANIEL_FONT_SCALE", "1.0" if os.name == "nt" else "0.67"))
+IS_MAC = sys.platform == "darwin"
+FONT_SCALE = float(os.environ.get("DANIEL_FONT_SCALE", "1.0" if os.name == "nt" or IS_MAC else "0.67"))
 
 
 def _font_size(size):
@@ -75,10 +102,22 @@ def _font_size(size):
     return -max(8, int(round(size * FONT_SCALE)))
 
 
-FONT_PREFIX = ("Segoe UI Semibold", _font_size(30))
-FONT_DAN = ("Segoe UI Bold", _font_size(45))
-FONT_SKILLSET = ("Segoe UI Semibold", _font_size(29))
-FONT_CONNECTION = ("Segoe UI Semibold", _font_size(18))
+# (family, size at 1x, weight)
+if IS_MAC:
+    # macOS has no Segoe UI; Avenir Next is the closest it ships with.
+    FONT_SPECS = {
+        "prefix": ("Avenir Next", 28, "bold"),
+        "dan": ("Avenir Next", 42, "bold"),
+        "skillset": ("Avenir Next", 27, "bold"),
+        "connection": ("Avenir Next", 18, "bold"),
+    }
+else:
+    FONT_SPECS = {
+        "prefix": ("Segoe UI Semibold", 30, "normal"),
+        "dan": ("Segoe UI Bold", 45, "normal"),
+        "skillset": ("Segoe UI Semibold", 29, "normal"),
+        "connection": ("Segoe UI Semibold", 18, "normal"),
+    }
 
 PREFIX_Y_OFFSET = 4.1
 SKILLSET_RELEVANCE_FRACTION = 0.20
@@ -170,16 +209,41 @@ if os.name == "nt" and hasattr(ctypes, "windll"):
     except Exception:
         pass
 
+
+def _skip_tk_console():
+    """Opened from Finder, stdin is /dev/null and Tk answers that with a hidden console window, which
+    can crash as it sets up its menu bar. Tk leaves a pipe alone."""
+    try:
+        if not os.isatty(0):
+            os.dup2(os.pipe()[0], 0)
+    except OSError:
+        pass
+
+
+if IS_MAC:
+    _skip_tk_console()
+
 root = tk.Tk()
 root.tk.call("tk", "scaling", 1.0)
-root.title("Daniel by TheBagelOfMan")
+root.title(TITLE)
 root.geometry(f"{WINDOW_WIDTH}x{FULL_HEIGHT}")
-root.resizable(False, False)
+root.minsize(int(FULL_WIDTH * MIN_VIEW_SCALE), int(FULL_HEIGHT * MIN_VIEW_SCALE))
 root.configure(bg=BG_COLOR)
 root.attributes("-topmost", True)
 
 
 def _set_dark_title_bar(window):
+    if IS_MAC:
+        for args in (
+            ("wm", "attributes", window, "-appearance", "darkaqua"),  # Tk 9
+            ("::tk::unsupported::MacWindowStyle", "appearance", window, "darkaqua"),  # Tk 8.6
+        ):
+            try:
+                window.tk.call(*args)
+                return
+            except tk.TclError:
+                pass
+        return
     try:
         hwnd = ctypes.windll.user32.GetParent(window.winfo_id())
         value = ctypes.c_int(1)
@@ -194,11 +258,23 @@ def _set_dark_title_bar(window):
         pass
 
 
+def _float_over_full_screen():
+    """Stay on top of osu! in full screen too."""
+    try:
+        macos_window.float_over_full_screen()
+    except (AttributeError, OSError, ctypes.ArgumentError) as e:
+        print(f"[Window] Can't float over full screen apps: {e}")
+        return
+    root.after(1000, _float_over_full_screen)
+
+
 root.update_idletasks()
 _set_dark_title_bar(root)
+if macos_window.AVAILABLE:
+    root.after(100, _float_over_full_screen)
 
 _icon_path = resource_path("icon.ico")
-if os.path.exists(_icon_path):
+if os.path.exists(_icon_path) and not IS_MAC:  # on macOS this shows as a file icon in the title bar
     try:
         root.iconbitmap(_icon_path)
     except Exception:
@@ -217,10 +293,24 @@ canvas.pack(expand=True, fill="both")
 
 graph = FastGraph(canvas, GRAPH_HEIGHT, WINDOW_WIDTH)
 
+# text on the canvas follows these fonts, so resizing only has to change their size.
+FONTS = {
+    name: tkfont.Font(root=root, family=family, size=_font_size(size), weight=weight)
+    for name, (family, size, weight) in FONT_SPECS.items()
+}
+FONT_PREFIX = FONTS["prefix"]
+FONT_DAN = FONTS["dan"]
+FONT_SKILLSET = FONTS["skillset"]
+FONT_CONNECTION = FONTS["connection"]
+
+# the size each view was last given, and what is drawn now.
+view_sizes = {mode: (MODE_WIDTHS[mode], MODE_HEIGHTS[mode]) for mode in MODE_HEIGHTS}
+view_w, view_h = view_sizes[current_mode]
+view_scale = 1.0
+
 text_items = []
 skillset_items = []
-accent_bar = None
-current_bar_color = "#333333"
+current_color = "#333333"
 _connection_items = []
 
 
@@ -246,13 +336,14 @@ def draw_text(x, y, text, fill, font, anchor="w"):
 
 def draw_outline_text(x, y, text, fill, outline, font):
     items = []
+    d = max(1, round(view_scale))
     for ox, oy in [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)]:
-        items.append(canvas.create_text(x + ox, y + oy, text=text, fill=outline, font=font, anchor="w"))
+        items.append(canvas.create_text(x + ox * d, y + oy * d, text=text, fill=outline, font=font, anchor="w"))
     items.append(canvas.create_text(x, y, text=text, fill=fill, font=font, anchor="w"))
     return items
 
 
-# drawn like "? ? ? ? ?": black text outlined in white, with a white bar.
+# drawn like "? ? ? ? ?": black text outlined in white.
 OUTLINED_DANS = ("Iota", "Kappa")
 
 
@@ -264,8 +355,15 @@ def is_loading_text(text):
     return text in (".", "..", "...")
 
 
+def scaled(size):
+    return size * view_scale
+
+
 def _get_text_y_offset():
-    return GRAPH_HEIGHT if current_mode == MODE_FULL else 0
+    """Get the top of the text: under the graph, or centred when there is no graph."""
+    if current_mode == MODE_FULL:
+        return view_h - scaled(BAR_HEIGHT)
+    return (view_h - scaled(MODE_HEIGHTS[current_mode])) / 2
 
 
 # --- Connection screen ---
@@ -277,25 +375,30 @@ def _draw_connection_screen():
         canvas.delete(item)
     _connection_items.clear()
 
-    if connection_phase == "ready":
+    if connection_phase == "ready" or current_mode == MODE_SETTINGS:
         return
+
+    _connection_items += draw_gear(view_h - scaled(14))
 
     if connection_phase == "connecting":
         label = "Waiting for osu!..."
     else:
         label = f"{source_name} connected - waiting for map data"
 
-    cx, cy = MODE_WIDTHS[current_mode] // 2, MODE_HEIGHTS[current_mode] // 2
-    note = "osu!lazer needs tosu running" if connection_phase == "connecting" else None
+    cx, cy = view_w // 2, view_h // 2
+    note = None
+    if connection_phase == "connecting":
+        note = "Click or press O to open it with mods detected" if IS_MAC else "osu!lazer needs tosu running"
+    gap = scaled(16) if note else 0
     title = canvas.create_text(
-        cx, cy - (16 if note else 0),
+        cx, cy - gap,
         text=label, fill="#AAAAAA",
         font=FONT_CONNECTION, anchor="center",
     )
     _connection_items.append(title)
     if note:
         _connection_items.append(canvas.create_text(
-            cx, cy + 16, text=note, fill="#AAAAAA", font=FONT_CONNECTION, anchor="center",
+            cx, cy + gap, text=note, fill="#AAAAAA", font=FONT_CONNECTION, anchor="center",
         ))
 
 
@@ -311,7 +414,7 @@ def _clear_connection_screen():
 
 
 def _clear_normal_ui():
-    global text_items, skillset_items, accent_bar
+    global text_items, skillset_items
 
     for item in text_items:
         canvas.delete(item)
@@ -320,10 +423,6 @@ def _clear_normal_ui():
     for item in skillset_items:
         canvas.delete(item)
     skillset_items.clear()
-
-    if accent_bar:
-        canvas.delete(accent_bar)
-        accent_bar = None
 
     graph.hide()
 
@@ -360,44 +459,33 @@ def draw_skillsets(skillset_data, color):
         return
 
     skillset_str = ", ".join(key.capitalize() for key, _ in top3)
-    y = _get_text_y_offset() + 80
-    skillset_items += draw_text(14, y, skillset_str, "#FFFFFF", FONT_SKILLSET)
+    y = _get_text_y_offset() + scaled(80)
+    skillset_items += draw_text(scaled(14), y, skillset_str, "#FFFFFF", FONT_SKILLSET)
 
 
-def draw_accent_bar():
-    global accent_bar
-    if accent_bar:
-        canvas.delete(accent_bar)
-    h = MODE_HEIGHTS[current_mode]
-    accent_bar = canvas.create_rectangle(0, 0, 6, h, fill=current_bar_color, outline="")
-    return accent_bar
-
-
-def fade_items(text_item, bar_item, start_color, end_color, steps=14):
-    global current_bar_color
+def fade_items(text_item, start_color, end_color, steps=14):
+    global current_color
 
     def _step(i):
-        global current_bar_color
+        global current_color
         if i < steps:
             color = lerp_color(start_color, end_color, i / steps)
             canvas.itemconfig(text_item, fill=color)
-            canvas.itemconfig(bar_item, fill=color)
-            current_bar_color = color
+            current_color = color
             root.after(15, lambda: _step(i + 1))
         else:
             canvas.itemconfig(text_item, fill=end_color)
-            canvas.itemconfig(bar_item, fill=end_color)
-            current_bar_color = end_color
+            current_color = end_color
             if current_mode == MODE_FULL:
                 graph.set_color(end_color)
 
     _step(0)
 
 
-def update_dan_text(dan_label, dan_numeric):
-    global text_items, current_bar_color
+def update_dan_text(dan_label, dan_numeric, fade=True):
+    global text_items, current_color
 
-    if connection_phase != "ready":
+    if connection_phase != "ready" or current_mode == MODE_SETTINGS:
         return
 
     for item in text_items:
@@ -406,45 +494,46 @@ def update_dan_text(dan_label, dan_numeric):
 
     if is_loading_text(dan_label):
         fill = "#888888"
-        new_bar_color = "#333333"
+        new_color = "#333333"
     else:
         if dan_label.startswith("<"):
             fill = "#7DF0FF"
-            new_bar_color = fill
+            new_color = fill
         else:
             base = dan_label.split()[0]
             fill = DAN_COLORS.get(base, "#FFFFFF")
-            new_bar_color = fill
+            new_color = fill
 
-    bar = draw_accent_bar()
     y_off = _get_text_y_offset()
-    y = y_off + 28
-    prefix_y = y + PREFIX_Y_OFFSET
+    y = y_off + scaled(28)
+    prefix_y = y + scaled(PREFIX_Y_OFFSET)
 
-    prefix = draw_text(14, prefix_y, "Est. Dan:", PREFIX_FILL, FONT_PREFIX)
+    prefix = draw_text(scaled(14), prefix_y, "Est. Dan:", PREFIX_FILL, FONT_PREFIX)
     text_items.extend(prefix)
 
     bbox = canvas.bbox(prefix[-1])
     pw = bbox[2] - bbox[0] if bbox else 0
-    xpos = 14 + pw + 8
+    xpos = scaled(14) + pw + scaled(8)
 
     if is_outlined_text(dan_label):
         dan_items = draw_outline_text(xpos, y, dan_label, fill="#000000", outline="#FFFFFF", font=FONT_DAN)
-        new_bar_color = "#FFFFFF"
+        new_color = "#FFFFFF"
     else:
-        dan_items = draw_text(xpos, y, dan_label, current_bar_color, FONT_DAN)
+        dan_items = draw_text(xpos, y, dan_label, current_color, FONT_DAN)
 
     text_items.extend(dan_items)
 
     if not is_loading_text(dan_label) and dan_numeric:
         dan_bbox = canvas.bbox(dan_items[-1])
-        numeric_x = (dan_bbox[2] if dan_bbox else xpos) + 10
+        numeric_x = (dan_bbox[2] if dan_bbox else xpos) + scaled(10)
         text_items.extend(draw_text(numeric_x, prefix_y, f"({dan_numeric})", "#FFFFFF", FONT_PREFIX))
 
     text_items.extend(draw_ln_label())
+    text_items.extend(draw_rate_label())
+    text_items.extend(draw_gear(y_off + scaled(13 if current_mode == MODE_COMPACT else 107)))
 
     if current_mode != MODE_COMPACT:
-        draw_skillsets(current_skillset_data, new_bar_color if not is_loading_text(dan_label) else "#333333")
+        draw_skillsets(current_skillset_data, new_color if not is_loading_text(dan_label) else "#333333")
     else:
         for item in skillset_items:
             canvas.delete(item)
@@ -452,14 +541,13 @@ def update_dan_text(dan_label, dan_numeric):
 
     if current_mode == MODE_FULL:
         graph.set_color(
-            new_bar_color if (is_loading_text(dan_label) or is_outlined_text(dan_label)) else current_bar_color
+            new_color if (is_loading_text(dan_label) or is_outlined_text(dan_label)) else current_color
         )
 
     if not is_loading_text(dan_label) and not is_outlined_text(dan_label):
-        fade_items(dan_items[-1], bar, current_bar_color, new_bar_color)
+        fade_items(dan_items[-1], current_color, new_color, steps=14 if fade else 0)
     else:
-        canvas.itemconfig(bar, fill=new_bar_color)
-        current_bar_color = new_bar_color
+        current_color = new_color
         if not is_outlined_text(dan_label):
             canvas.itemconfig(dan_items[-1], fill=fill)
 
@@ -470,51 +558,317 @@ def draw_ln_label():
         return []
     label = "LN on" if ln_enabled else "LN off"
     fill = "#FFFFFF" if ln_enabled else "#888888"
-    y = _get_text_y_offset() + 80
-    return draw_text(MODE_WIDTHS[current_mode] - 14, y, label, fill, FONT_SKILLSET, anchor="e")
+    y = _get_text_y_offset() + scaled(80)
+    return draw_text(view_w - scaled(14), y, label, fill, FONT_SKILLSET, anchor="e")
 
 
 def toggle_ln(event=None):
     global ln_enabled
+    if current_mode == MODE_SETTINGS:
+        return
     ln_enabled = not ln_enabled
     print(f"[LN] {'On' if ln_enabled else 'Off'}")
     if connection_phase == "ready":
         update_dan_text(_last_dan_label, _last_dan_numeric)
 
 
+# --- Rate and mods (macOS) ---
+
+# mods come from osu!'s local feed when it is on, otherwise the rate is set with the keyboard.
+lazer_reader = osu_lazer.LazerReader() if osu_lazer.AVAILABLE else None
+mod_feed = osu_lazer.ModFeed(lazer_reader) if lazer_reader is not None else None
+
+
+def _reading_lazer():
+    return lazer_reader is not None and source_name == "osu!"
+
+
+def _open_osu(event=None):
+    if lazer_reader is not None and connection_phase == "connecting":
+        threading.Thread(target=osu_lazer.open_osu, daemon=True).start()
+
+
+def _update_title():
+    """Say so in the title when osu! is running without its feed, as mods can't be seen then."""
+    no_mods = (
+        _reading_lazer() and lazer_reader.pid is not None and not mod_feed.connected
+        and time.monotonic() - lazer_reader.attached_at > NO_MODS_AFTER_S
+    )
+    title = TITLE_NO_MODS if no_mods else TITLE
+    if root.title() != title:
+        root.title(title)
+    root.after(1000, _update_title)
+
+
+def draw_rate_label():
+    """Draw the rate at the right while it isn't 1x: on the dan row, or small in the corner in compact."""
+    if not _reading_lazer() or lazer_reader.rate == 1.0:
+        return []
+    label = f"{lazer_reader.rate:g}x"
+    right = view_w - scaled(14)
+    if current_mode == MODE_COMPACT:
+        return draw_text(right, _get_text_y_offset() + scaled(53), label, RATE_FILL, FONT_CONNECTION, anchor="e")
+    y = _get_text_y_offset() + scaled(28 + PREFIX_Y_OFFSET)
+    return draw_text(right, y, label, RATE_FILL, FONT_PREFIX, anchor="e")
+
+
+def set_rate(rate):
+    if not _reading_lazer() or mod_feed.connected or current_mode == MODE_SETTINGS:
+        return
+    lazer_reader.set_rate(rate)
+    print(f"[Rate] {lazer_reader.rate:g}x")
+    if connection_phase == "ready":
+        update_dan_text(_last_dan_label, _last_dan_numeric)
+
+
+def _toggle_rate(rate):
+    if lazer_reader is not None:
+        set_rate(1.0 if lazer_reader.rate == rate else rate)
+
+
+def _step_rate(step):
+    if lazer_reader is not None:
+        set_rate(lazer_reader.rate + step)
+
+
+# --- Settings (macOS) ---
+
+# hiding needs to know what osu! is showing, which only the lazer reader does.
+settings = Settings() if lazer_reader is not None else None
+SETTINGS_ROWS = [
+    ("hide_play", "Playing a map"),
+    ("hide_spectate", "Spectating"),
+    ("hide_replay", "Watching a replay"),
+]
+
+_settings_items = []
+_settings_areas = []  # (left, top, right, bottom, action)
+_gear_area = None
+_mode_before_settings = MODE_FULL
+_window_hidden = False
+
+
+def draw_gear(y):
+    """Draw the gear that opens the settings, against the right edge."""
+    global _gear_area
+    if settings is None:
+        return []
+    r = max(5, scaled(8))
+    x = view_w - scaled(14) - r
+    points = []
+    for tooth in range(8):
+        for offset, size in ((-0.27, 0.7), (-0.16, 1.0), (0.16, 1.0), (0.27, 0.7)):
+            angle = tooth * math.pi / 4 + offset
+            points += [x + r * size * math.cos(angle), y + r * size * math.sin(angle)]
+    hole = r * 0.32
+    margin = r * 0.7
+    _gear_area = (x - r - margin, y - r - margin, x + r + margin, y + r + margin)
+    return [
+        canvas.create_polygon(*points, fill=DIM_FILL, outline=""),
+        canvas.create_oval(x - hole, y - hole, x + hole, y + hole, fill=BG_COLOR, outline=""),
+    ]
+
+
+def _draw_switch(x, y, on):
+    """Draw a switch with its right end at x."""
+    h = scaled(26)
+    left, right = x - scaled(46) + h / 2, x - h / 2
+    knob_x, knob_r = (right if on else left), h / 2 - max(1, scaled(2.5))
+    return [
+        canvas.create_line(left, y, right, y, width=h, capstyle="round", fill=SWITCH_ON if on else SWITCH_OFF),
+        canvas.create_oval(
+            knob_x - knob_r, y - knob_r, knob_x + knob_r, y + knob_r, fill="#FFFFFF", outline=""
+        ),
+    ]
+
+
+def _clear_settings():
+    for item in _settings_items:
+        canvas.delete(item)
+    _settings_items.clear()
+    _settings_areas.clear()
+
+
+def _draw_settings():
+    _clear_settings()
+    top = _get_text_y_offset()
+    left, right = scaled(14), view_w - scaled(14)
+
+    def text(x, y, label, fill, font, anchor="w"):
+        _settings_items.extend(draw_text(x, top + scaled(y), label, fill, font, anchor))
+
+    text(left, 30, "Settings", PREFIX_FILL, FONT_PREFIX)
+    text(right, 30, "Done", RATE_FILL, FONT_CONNECTION, "e")
+    _settings_areas.append((view_w - scaled(90), top, view_w, top + scaled(56), close_settings))
+    text(left, 72, "Hide Daniel while", DIM_FILL, FONT_CONNECTION)
+
+    for i, (key, label) in enumerate(SETTINGS_ROWS):
+        y = 112 + i * 48
+        text(left, y, label, PREFIX_FILL, FONT_SKILLSET)
+        _settings_items.extend(_draw_switch(right, top + scaled(y), settings[key]))
+        _settings_areas.append(
+            (0, top + scaled(y - 24), view_w, top + scaled(y + 24), lambda key=key: _toggle_setting(key))
+        )
+
+
+def _toggle_setting(key):
+    settings.toggle(key)
+    print(f"[Settings] {key} {'on' if settings[key] else 'off'}")
+    _draw_settings()
+
+
+def open_settings(event=None):
+    global current_mode, _mode_before_settings
+    if settings is None or current_mode == MODE_SETTINGS:
+        return
+    _mode_before_settings = current_mode
+    _clear_normal_ui()
+    current_mode = MODE_SETTINGS
+    _apply_mode()
+
+
+def close_settings(event=None):
+    global current_mode
+    if current_mode != MODE_SETTINGS:
+        return
+    _clear_settings()
+    current_mode = _mode_before_settings
+    _apply_mode()
+
+
+def toggle_settings(event=None):
+    if current_mode == MODE_SETTINGS:
+        close_settings()
+    else:
+        open_settings()
+
+
+def _on_click(event):
+    def inside(area):
+        return area[0] <= event.x <= area[2] and area[1] <= event.y <= area[3]
+
+    if current_mode == MODE_SETTINGS:
+        for area in _settings_areas:
+            if inside(area):
+                area[4]()
+                return
+    elif _gear_area is not None and inside(_gear_area):
+        open_settings()
+    else:
+        _open_osu()
+
+
+def _update_visibility():
+    """Hide the window during the kinds of gameplay picked in the settings."""
+    global _window_hidden
+    root.after(ACTIVITY_CHECK_MS, _update_visibility)
+    activity = lazer_reader.activity
+    hide = activity is not None and settings[f"hide_{activity}"]
+    if hide != _window_hidden:
+        _window_hidden = hide
+        print(f"[Window] {'Hidden' if hide else 'Shown'}")
+        if hide:
+            macos_window.hide()
+        else:
+            macos_window.show()
+
+
 def set_dan_text(label, numeric):
     root.after(0, lambda: update_dan_text(label, numeric))
 
 
-# --- Mode switching ---
+# --- Mode switching and resizing ---
 
-def _apply_mode():
-    h = MODE_HEIGHTS[current_mode]
-    w = MODE_WIDTHS[current_mode]
-    root.geometry(f"{w}x{h}")
-    canvas.configure(width=w, height=h)
+_resize_job = None
+_settled_at = 0.0  # until then, sizes reported by the window can still be from before a switch
+
+
+def _layout(fade=False):
+    """Fit the current view to its size: text scales with the window, the graph gets the rest."""
+    global view_w, view_h, view_scale
+    view_w, view_h = view_sizes[current_mode]
+    view_scale = min(view_w / MODE_WIDTHS[current_mode], view_h / MODE_HEIGHTS[current_mode])
+    for name, font in FONTS.items():
+        size = _font_size(FONT_SPECS[name][1] * view_scale)
+        if font.cget("size") != size:
+            font.configure(size=size)
 
     if current_mode == MODE_FULL:
+        graph.resize(view_w, view_h - scaled(BAR_HEIGHT))
+
+    if current_mode == MODE_SETTINGS:
+        _draw_connection_screen()  # clears it
+        _draw_settings()
+    elif connection_phase != "ready":
+        _draw_connection_screen()
+    else:
+        update_dan_text(_last_dan_label, _last_dan_numeric, fade)
+
+
+def _apply_mode():
+    global _settled_at
+    w, h = view_sizes[current_mode]
+    root.minsize(
+        int(MODE_WIDTHS[current_mode] * MIN_VIEW_SCALE), int(MODE_HEIGHTS[current_mode] * MIN_VIEW_SCALE)
+    )
+    root.geometry(f"{w}x{h}")
+    _settled_at = time.monotonic() + RESIZE_SETTLE_S
+    # check afterwards, in case the window couldn't be made that size.
+    root.after(int(RESIZE_SETTLE_S * 1000) + 50, _follow_window_size)
+
+    if current_mode == MODE_FULL and connection_phase == "ready" and current_strain_data is not None:
         graph.show()
     else:
         graph.hide()
+    _layout(fade=True)
 
-    if connection_phase != "ready":
-        _draw_connection_screen()
-    else:
-        update_dan_text(_last_dan_label, _last_dan_numeric)
+
+def _follow_window_size():
+    global _resize_job
+    _resize_job = None
+    size = (root.winfo_width(), root.winfo_height())
+    if time.monotonic() < _settled_at or min(size) < 20 or size == (view_w, view_h):
+        return
+    view_sizes[current_mode] = size
+    _layout()
+
+
+def _on_configure(event):
+    """Redraw while the window is being dragged, but not for every pixel of it."""
+    global _resize_job
+    if event.widget is root and _resize_job is None:
+        _resize_job = root.after(RESIZE_REDRAW_MS, _follow_window_size)
 
 
 def cycle_mode(event=None):
     global current_mode
+    if current_mode == MODE_SETTINGS:
+        close_settings()
+        return
     current_mode = (current_mode + 1) % 3
     _apply_mode()
     print(f"[Mode] Switched to {MODE_NAMES[current_mode]}")
 
 
+root.bind("<Configure>", _on_configure)
 root.bind("<Tab>", cycle_mode)
 root.bind("<l>", toggle_ln)
 root.bind("<L>", toggle_ln)
+if lazer_reader is not None:
+    for _key in ("d", "D"):
+        root.bind(f"<{_key}>", lambda e: _toggle_rate(1.5))
+    for _key in ("h", "H"):
+        root.bind(f"<{_key}>", lambda e: _toggle_rate(0.75))
+    root.bind("<Up>", lambda e: _step_rate(0.05))
+    root.bind("<Down>", lambda e: _step_rate(-0.05))
+    root.bind("<Key-0>", lambda e: set_rate(1.0))
+    for _key in ("o", "O"):
+        root.bind(f"<{_key}>", _open_osu)
+    for _key in ("s", "S"):
+        root.bind(f"<{_key}>", toggle_settings)
+    root.bind("<Escape>", close_settings)
+    root.bind("<Button-1>", _on_click)
+    root.createcommand("::tk::mac::ShowPreferences", open_settings)  # Cmd+,
 
 
 # --- Tick loop ---
@@ -709,6 +1063,8 @@ def calculation_loop():
             import osu_file_parser as osu_parser
             _p = osu_parser.parser(mp)
             _p.process()
+            if _p.mode != 3:
+                raise ValueError(f"Not an osu!mania map (mode={_p.mode})")
             if _p.get_parsed_data()[0] != 4:
                 raise ValueError(f"Not a 4k map (keycount={_p.get_parsed_data()[0]})")
 
@@ -736,9 +1092,10 @@ def calculation_loop():
             loading = False
             last_state = state
 
+            # also while the graph isn't showing, so that it is right when it comes back.
+            root.after(0, lambda _t=t_arr, _d=d_arr: graph.set_data(_t, _d))
+            root.after(0, lambda: graph.set_color(current_color))
             if current_mode == MODE_FULL:
-                root.after(0, lambda _t=t_arr, _d=d_arr: graph.set_data(_t, _d))
-                root.after(0, lambda: graph.set_color(current_bar_color))
                 root.after(0, graph.show)
             set_dan_text(dan_label, dan_numeric)
 
@@ -855,9 +1212,9 @@ def _run_native(reader):
 
 
 def _source_loop():
-    """Use tosu when it is running, otherwise read osu! stable's memory directly."""
+    """Use tosu when it is running, otherwise read osu! directly: stable on Windows, lazer on macOS."""
     global connection_phase
-    reader = osu_memory.StableReader() if osu_memory.AVAILABLE else None
+    reader = osu_memory.StableReader() if osu_memory.AVAILABLE else lazer_reader
     _tosu_up.wait(timeout=1.0)  # let the watcher's first check land
     while True:
         if _tosu_up.is_set():
@@ -897,6 +1254,11 @@ threading.Thread(target=calculation_loop, daemon=True).start()
 threading.Thread(target=_tosu_watcher, daemon=True).start()
 threading.Thread(target=_source_loop, daemon=True).start()
 threading.Thread(target=_message_timeout_watcher, daemon=True).start()
+
+if mod_feed is not None:
+    mod_feed.start()
+    root.after(1000, _update_title)
+    root.after(ACTIVITY_CHECK_MS, _update_visibility)
 
 root.after(16, _tick)
 root.mainloop()

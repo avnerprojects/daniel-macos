@@ -2,6 +2,7 @@ class parser:
     def __init__(self, file_path):
         self.file_path = file_path
         self.od = -1
+        self.mode = 0  # 3 is osu!mania; files without a Mode line are osu!
         self.column_count = -1
         self.columns = []
         self.note_starts = []
@@ -13,6 +14,9 @@ class parser:
             try:
                 for line in f:
                     self.read_metadata(f, line)
+
+                    if line.startswith("Mode:"):
+                        self.mode = int(line.split(":")[1])
 
                     cc = self._read_column_count(line)
                     if cc != -1:
@@ -44,16 +48,17 @@ class parser:
             return
         line = next(f)
         while line is not None:
-            self._parse_hit_object(line, column_count)
+            if line.strip():
+                self._parse_hit_object(line, column_count)
             line = next(f)
 
     def _parse_hit_object(self, line, column_count):
         params = line.split(",")
         column_width = 512 // column_count
         self.columns.append(int(float(params[0])) // column_width)
-        self.note_starts.append(int(params[2]))
+        self.note_starts.append(int(float(params[2])))
         self.note_types.append(int(params[3]))
-        self.note_ends.append(int(params[5].split(":")[0]))
+        self.note_ends.append(int(float(params[5].split(":")[0])))
 
     def get_parsed_data(self):
         return [

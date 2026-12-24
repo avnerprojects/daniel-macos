@@ -3,7 +3,7 @@ import tkinter as tk
 import numpy as np
 from PIL import Image, ImageDraw
 
-PAD_X = 6
+PAD_X = 0
 PAD_Y_TOP = 8
 PAD_Y_BOT = 6
 BG_COLOR_RGB = (0, 0, 0)
@@ -14,6 +14,7 @@ LINE_BASELINE_INSET = 4
 MAX_GRAPH_POINTS = 300  # Lower cap for smoother curves
 SUPERSAMPLE = 2         # Render at 2x then downscale for anti-aliased lines
 MIN_BREAK_MS = 2000     # Breaks shorter than this get interpolated through
+MIN_SIZE = 32           # Smallest width or height to draw at
 
 PAUSE_LINE_COLOR = "#FF3B3B"
 PAUSE_LINE_WIDTH = 2
@@ -31,15 +32,7 @@ def _lerp_rgb(c1, c2, t):
 class FastGraph:
     def __init__(self, canvas, graph_height, window_width):
         self.canvas = canvas
-        self.graph_height = graph_height
-        self.window_width = window_width
-
-        self._w = window_width
-        self._h = graph_height
-        self._plot_w = self._w - PAD_X
-        self._plot_h = self._h - PAD_Y_TOP - PAD_Y_BOT
-        self._bottom_y = self._h - PAD_Y_BOT
-        self._poly_bottom_y = self._bottom_y + 1
+        self._set_size(window_width, graph_height)
 
         self._times = None
         self._strain = None
@@ -55,18 +48,45 @@ class FastGraph:
         self._played_fill_rgb = _lerp_rgb(BG_COLOR_RGB, (255, 90, 90), 0.45)
         self._played_stroke_rgb = _lerp_rgb(BG_COLOR_RGB, (255, 90, 90), 0.85)
 
-        self._ppm_header = b"P6\n%d %d\n255\n" % (self._w, self._h)
-        self._tk_photo = tk.PhotoImage(width=self._w, height=self._h)
-        self._tk_photo.put("#000000", to=(0, 0, self._w, self._h))
-
         self._canvas_item = self.canvas.create_image(0, 0, image=self._tk_photo, anchor="nw")
         self.canvas.tag_lower(self._canvas_item)
 
         self._last_split_px = -1
+        self._last_position = (0.0, 1.0)
         self._visible = True
         self._pause_line_items = []
+        self._pause_marks = []  # (song time, rate) of each line, to place them again after a resize
+
+    def _set_size(self, width, height):
+        self._w = width
+        self._h = height
+        self._plot_w = self._w - PAD_X
+        self._plot_h = self._h - PAD_Y_TOP - PAD_Y_BOT
+        self._bottom_y = self._h - PAD_Y_BOT
+        self._poly_bottom_y = self._bottom_y + 1
+
+        self._ppm_header = b"P6\n%d %d\n255\n" % (self._w, self._h)
+        self._tk_photo = tk.PhotoImage(width=self._w, height=self._h)
+        self._tk_photo.put("#000000", to=(0, 0, self._w, self._h))
 
     # --- Public API ---
+
+    def resize(self, width, height):
+        """Redraw everything at a new size. Call from main thread only."""
+        width, height = max(int(width), MIN_SIZE), max(int(height), MIN_SIZE)
+        if (width, height) == (self._w, self._h):
+            return
+        self._set_size(width, height)
+        self.canvas.itemconfigure(self._canvas_item, image=self._tk_photo)
+        self._last_split_px = -1
+        if self._poly_data is not None:
+            self._poly_data = self._build_polygon()
+            self._rebuild_images()
+            self.update_position(*self._last_position)
+        marks = self._pause_marks
+        self.clear_all_pause_markers()
+        for song_time_ms, rate in marks:
+            self.add_pause_marker(song_time_ms, rate)
 
     def set_data(self, times, strain):
         self._times = np.asarray(times, dtype=float)
@@ -92,6 +112,8 @@ class FastGraph:
         self.clear_all_pause_markers()
 
     def set_color(self, hex_color):
+        if _hex_to_rgb(hex_color) == self._color_rgb:
+            return
         self._color_rgb = _hex_to_rgb(hex_color)
         self._played_fill_rgb = _lerp_rgb(BG_COLOR_RGB, self._color_rgb, 0.45)
         self._played_stroke_rgb = _lerp_rgb(BG_COLOR_RGB, self._color_rgb, 0.85)
@@ -113,6 +135,7 @@ class FastGraph:
         self._last_split_px = -1
 
     def update_position(self, song_time_ms, rate=1.0):
+        self._last_position = (song_time_ms, rate)
         if not self._visible or self._played_rgb is None or self._unplayed_rgb is None:
             return
 
@@ -155,12 +178,14 @@ class FastGraph:
         )
         self.canvas.tag_raise(item, self._canvas_item)
         self._pause_line_items.append(item)
+        self._pause_marks.append((song_time_ms, rate))
 
     def clear_all_pause_markers(self):
         """Remove every pause marker line. Call from main thread only."""
         for item in self._pause_line_items:
             self.canvas.delete(item)
         self._pause_line_items.clear()
+        self._pause_marks = []
 
     def destroy(self):
         self.clear_all_pause_markers()

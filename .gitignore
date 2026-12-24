@@ -20,3 +20,5 @@ Thumbs.db
 /.venv-windows-build
 /src/xdc1.exe
 /src/xdc1
+/.venv-macos-build
+/.macos-python
