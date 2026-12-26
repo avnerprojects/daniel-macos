@@ -1,5 +1,8 @@
 # Daniel for macOS
 
+> [!WARNING]
+> **Turn off [High precision mouse](#turn-off-high-precision-mouse) in osu!'s settings (Input > Mouse), or you can't click Daniel while osu! is in front.**
+
 A real-time rice difficulty calculator for 4k osu!mania that runs next to osu!lazer on macOS. It shows the estimated dan, the main skillsets and a strain graph of the selected map, and follows your mods.
 
 This is a macOS port of [Daniel](https://github.com/TheBagelOfMan/Daniel) by TheBagelOfMan, who made the app and its difficulty algorithm. For Windows and Linux, use the original.
