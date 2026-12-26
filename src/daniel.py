@@ -14,8 +14,10 @@ import websocket
 
 import algorithm
 import macos_window
+import open_with_osu
 import osu_lazer
 import osu_memory
+import shortcut
 from graph_fast import FastGraph
 from settings import Settings
 
@@ -54,7 +56,7 @@ WINDOW_WIDTH = 650
 COMPACT_HEIGHT = 65
 STATISTICS_HEIGHT = 120
 FULL_HEIGHT = GRAPH_HEIGHT + BAR_HEIGHT
-SETTINGS_HEIGHT = 250
+SETTINGS_HEIGHT = 382
 
 COMPACT_WIDTH = 550
 STATISTICS_WIDTH = 650
@@ -646,6 +648,10 @@ _settings_areas = []  # (left, top, right, bottom, action)
 _gear_area = None
 _mode_before_settings = MODE_FULL
 _window_hidden = False
+_shown_by_hand = False  # brought back with the shortcut during gameplay that hides it
+
+switch_shortcut = shortcut.Shortcut() if settings is not None else None
+_recording = False  # waiting for the keys of a new shortcut
 
 
 def draw_gear(y):
@@ -682,6 +688,17 @@ def _draw_switch(x, y, on):
     ]
 
 
+def _draw_button(x, y, label, fill):
+    """Draw text on a rounded button with its right end at x."""
+    text = canvas.create_text(x - scaled(14), y, text=label, fill=fill, font=FONT_CONNECTION, anchor="e")
+    box = canvas.bbox(text) or (x, y, x, y)
+    back = canvas.create_line(
+        box[0], y, box[2], y, width=scaled(32), capstyle="round", fill=SWITCH_OFF,
+    )
+    canvas.tag_lower(back, text)
+    return [back, text]
+
+
 def _clear_settings():
     for item in _settings_items:
         canvas.delete(item)
@@ -702,19 +719,110 @@ def _draw_settings():
     _settings_areas.append((view_w - scaled(90), top, view_w, top + scaled(56), close_settings))
     text(left, 72, "Hide Daniel while", DIM_FILL, FONT_CONNECTION)
 
+    def row(y, label, items, action):
+        text(left, y, label, PREFIX_FILL, FONT_SKILLSET)
+        _settings_items.extend(items)
+        if action is not None:
+            _settings_areas.append((0, top + scaled(y - 24), view_w, top + scaled(y + 24), action))
+
     for i, (key, label) in enumerate(SETTINGS_ROWS):
         y = 112 + i * 48
-        text(left, y, label, PREFIX_FILL, FONT_SKILLSET)
-        _settings_items.extend(_draw_switch(right, top + scaled(y), settings[key]))
-        _settings_areas.append(
-            (0, top + scaled(y - 24), view_w, top + scaled(y + 24), lambda key=key: _toggle_setting(key))
-        )
+        row(y, label, _draw_switch(right, top + scaled(y), settings[key]), lambda key=key: _toggle_setting(key))
+
+    text(left, 256, "With osu!", DIM_FILL, FONT_CONNECTION)
+    y = top + scaled(296)
+    if open_with_osu.app_path() is None:  # only Daniel.app can be opened by macOS
+        row(296, "Open Daniel when osu! opens", draw_text(right, y, "Needs Daniel.app", DIM_FILL, FONT_CONNECTION, "e"), None)
+    else:
+        row(296, "Open Daniel when osu! opens", _draw_switch(right, y, open_with_osu.is_on()), _toggle_open_with_osu)
+
+    if _recording:
+        button = _draw_button(right, top + scaled(344), "Press the keys", RATE_FILL)
+    else:
+        label = shortcut.describe(settings["shortcut"])
+        refused = settings["shortcut"] is not None and switch_shortcut.failed == settings["shortcut"]
+        button = _draw_button(right, top + scaled(344), f"{label} won't work, pick another" if refused else label,
+                              RATE_FILL if refused else PREFIX_FILL)
+    row(344, "Switch to Daniel", button, _toggle_recording)
 
 
 def _toggle_setting(key):
-    settings.toggle(key)
+    settings[key] = not settings[key]
     print(f"[Settings] {key} {'on' if settings[key] else 'off'}")
     _draw_settings()
+
+
+def _toggle_open_with_osu():
+    def change():
+        if open_with_osu.is_on():
+            open_with_osu.turn_off()
+        else:
+            open_with_osu.turn_on(open_with_osu.app_path(), lazer_reader.logs_dir)
+        root.after(0, lambda: _draw_settings() if current_mode == MODE_SETTINGS else None)
+
+    threading.Thread(target=change, daemon=True).start()
+
+
+def _toggle_recording():
+    global _recording
+    _recording = not _recording
+    _draw_settings()
+
+
+def _record_key(event):
+    """Take the keys for the shortcut, before anything else gets to see them."""
+    global _recording
+    if not _recording:
+        return None
+    if event.keysym == "Escape":
+        _recording = False
+    elif event.keysym == "BackSpace":
+        settings["shortcut"] = None
+        _recording = False
+    else:
+        keys = shortcut.from_event(event.keycode, event.state)
+        if keys is not None:  # otherwise a modifier on its way to a full shortcut, or a plain key
+            settings["shortcut"] = keys
+            _recording = False
+    if not _recording:
+        print(f"[Shortcut] {shortcut.describe(settings['shortcut'])}")
+        _draw_settings()
+    return "break"
+
+
+def _watch_shortcut():
+    """Keep the shortcut in effect while osu! is running, and act on it."""
+    root.after(ACTIVITY_CHECK_MS, _watch_shortcut)
+    in_effect = lazer_reader.pid is not None and not _recording
+    failed = switch_shortcut.failed
+    switch_shortcut.set(settings["shortcut"] if in_effect else None)
+    if switch_shortcut.failed != failed and current_mode == MODE_SETTINGS:
+        _draw_settings()
+    if switch_shortcut.take():
+        _switch_window()
+
+
+def _switch_window():
+    """Go to Daniel, wherever its window is, or back to osu! from it."""
+    global _shown_by_hand
+    if macos_window.is_active() and root.state() != "iconic" and not _window_hidden:
+        _shown_by_hand = False
+        macos_window.activate_app(lazer_reader.pid)
+        return
+    _shown_by_hand = True
+    _update_window()
+    if root.state() == "iconic":
+        root.deiconify()
+    macos_window.activate()
+    root.focus_force()
+
+
+def _return_focus():
+    """Opened along with osu!, Daniel takes the keyboard as it starts, so give it back."""
+    if lazer_reader.pid is None:
+        root.after(200, _return_focus)
+    else:
+        macos_window.activate_app(lazer_reader.pid)
 
 
 def open_settings(event=None):
@@ -728,9 +836,10 @@ def open_settings(event=None):
 
 
 def close_settings(event=None):
-    global current_mode
+    global current_mode, _recording
     if current_mode != MODE_SETTINGS:
         return
+    _recording = False
     _clear_settings()
     current_mode = _mode_before_settings
     _apply_mode()
@@ -759,11 +868,17 @@ def _on_click(event):
 
 
 def _update_visibility():
-    """Hide the window during the kinds of gameplay picked in the settings."""
-    global _window_hidden
     root.after(ACTIVITY_CHECK_MS, _update_visibility)
+    _update_window()
+
+
+def _update_window():
+    """Hide the window during the kinds of gameplay picked in the settings."""
+    global _window_hidden, _shown_by_hand
     activity = lazer_reader.activity
-    hide = activity is not None and settings[f"hide_{activity}"]
+    if activity is None:
+        _shown_by_hand = False
+    hide = activity is not None and settings[f"hide_{activity}"] and not _shown_by_hand
     if hide != _window_hidden:
         _window_hidden = hide
         print(f"[Window] {'Hidden' if hide else 'Shown'}")
@@ -868,6 +983,9 @@ if lazer_reader is not None:
         root.bind(f"<{_key}>", toggle_settings)
     root.bind("<Escape>", close_settings)
     root.bind("<Button-1>", _on_click)
+    # ahead of the keys above, which would otherwise act while a shortcut is being picked.
+    root.bindtags(("Recorder", *root.bindtags()))
+    root.bind_class("Recorder", "<KeyPress>", _record_key)
     root.createcommand("::tk::mac::ShowPreferences", open_settings)  # Cmd+,
 
 
@@ -1259,6 +1377,10 @@ if mod_feed is not None:
     mod_feed.start()
     root.after(1000, _update_title)
     root.after(ACTIVITY_CHECK_MS, _update_visibility)
+    root.after(ACTIVITY_CHECK_MS, _watch_shortcut)
+    open_with_osu.keep_up_to_date(open_with_osu.app_path(), lazer_reader.logs_dir)
+    if os.environ.pop(open_with_osu.OPENED_WITH_OSU, None):
+        root.after(200, _return_focus)
 
 root.after(16, _tick)
 root.mainloop()

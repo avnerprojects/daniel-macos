@@ -28,13 +28,23 @@ The window can be resized, and each view keeps its own size until Daniel is clos
 
 Daniel stays on top of osu! in full screen too. macOS only allows that for apps without a Dock icon, so Daniel has none: its window follows you to every desktop, and closing it (or Cmd+Q) quits it.
 
+### Turn off high precision mouse
+In osu!, go to Settings > Input > Mouse and turn off **High precision mouse**. While it is on, osu! keeps the mouse to itself as long as it is in front, so clicking Daniel on top of it only clicks osu!, for example during a replay. osu! itself recommends keeping it off on macOS. osu!'s cursor sensitivity only applies while it is on, so the cursor may move at a different speed.
+
+If you would rather leave it on, use the shortcut below.
+
+### Switching between osu! and Daniel
+Press Control+Option+D while osu! is running to go to Daniel, even if it is minimised or hidden, and again to go back to osu!. To change it, open the settings, click the keys next to "Switch to Daniel" and press the new ones: a function key, or any key together with Control, Option or Command. Delete turns the shortcut off and Escape cancels.
+
 ### Settings
 Click the gear, or press S, to open the settings. Daniel can hide itself while you play a map, spectate or watch a replay (autoplay counts as a replay), each with its own switch. It comes back at the results screen or when you leave. All three are off to begin with.
 
-### Mods
-Open Daniel first, then click its window or press O to open osu!. Mods, including custom rates, are then picked up as you change them, and the rate is shown in yellow whenever it isn't 1x.
+"Open Daniel when osu! opens" starts Daniel by itself each time osu! starts, a few seconds later, with mods detected. It adds a small launch agent to `~/Library/LaunchAgents`, which you can also see in System Settings under Login Items. Turning the setting off removes it again, so do that before deleting Daniel.
 
-This uses a local feed osu!lazer has for overlays and other tools. It can only be turned on as osu! starts, which is why osu! has to be opened from Daniel (or in any other way that sets `OSU_WEBSOCKET_SERVER=1`). If osu! was opened normally, Daniel says so in its title and the rate can be set by hand instead. Click Daniel's window first, then:
+### Mods
+Either turn on "Open Daniel when osu! opens" in the settings, or open Daniel first, then click its window or press O to open osu!. Mods, including custom rates, are then picked up as you change them, and the rate is shown in yellow whenever it isn't 1x.
+
+This uses a local feed osu!lazer has for overlays and other tools. It can only be turned on as osu! starts, which is why osu! has to be opened from Daniel, or in any way that sets `OSU_WEBSOCKET_SERVER=1`. The setting does that for you. If osu! was opened normally, Daniel says so in its title and the rate can be set by hand instead. Click Daniel's window first, then:
 
 | Key | Rate |
 |---|---|

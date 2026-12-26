@@ -22,6 +22,8 @@ CONFLICTING = MOVE_TO_ACTIVE_SPACE | FULL_SCREEN_PRIMARY
 # NSActivityUserInitiatedAllowingIdleSystemSleep
 STAY_AWAKE = 0x00EFFFFF
 
+ACTIVATE_IGNORING_OTHER_APPS = 1 << 1  # NSApplicationActivationOptions
+
 if AVAILABLE:
     _objc = ctypes.PyDLL("/usr/lib/libobjc.A.dylib")
     _objc.objc_getClass.restype = ctypes.c_void_p
@@ -59,6 +61,8 @@ def _post(obj, selector, *args):
             (ctypes.c_void_p, ctypes.addressof(box)), (ctypes.c_long, i + 2), returns=None,
         )
         del box
+    # keeps the object alive until the call is made: some, like another running app, are gone by then.
+    _send(call, b"retainArguments", returns=None)
     _send(
         call, b"performSelectorOnMainThread:withObject:waitUntilDone:",
         (ctypes.c_void_p, _objc.sel_registerName(b"invoke")), (ctypes.c_void_p, None), (ctypes.c_bool, False),
@@ -109,6 +113,29 @@ def show():
         _send(info, b"endActivity:", (ctypes.c_void_p, _awake), returns=None)
         _send(_awake, b"release", returns=None)
         _awake = None
+
+
+def is_active():
+    """Say whether Daniel has the keyboard."""
+    app = _send(_objc.objc_getClass(b"NSApplication"), b"sharedApplication")
+    return _send(app, b"isActive", returns=ctypes.c_bool)
+
+
+def activate():
+    """Bring Daniel's window up and give it the keyboard. Call from the main thread only."""
+    app = _send(_objc.objc_getClass(b"NSApplication"), b"sharedApplication")
+    _post(app, b"activateIgnoringOtherApps:", (ctypes.c_bool, True))
+    for window in _windows():
+        if _send(window, b"canBecomeKeyWindow", returns=ctypes.c_bool):
+            _post(window, b"makeKeyAndOrderFront:", (ctypes.c_void_p, None))
+
+
+def activate_app(pid):
+    """Give another app the keyboard. Call from the main thread only."""
+    running = _objc.objc_getClass(b"NSRunningApplication")
+    app = _send(running, b"runningApplicationWithProcessIdentifier:", (ctypes.c_int, pid))
+    if app:
+        _post(app, b"activateWithOptions:", (ctypes.c_ulong, ACTIVATE_IGNORING_OTHER_APPS))
 
 
 def float_over_full_screen():
