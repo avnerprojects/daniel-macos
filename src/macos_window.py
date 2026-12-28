@@ -23,6 +23,7 @@ CONFLICTING = MOVE_TO_ACTIVE_SPACE | FULL_SCREEN_PRIMARY
 STAY_AWAKE = 0x00EFFFFF
 
 ACTIVATE_IGNORING_OTHER_APPS = 1 << 1  # NSApplicationActivationOptions
+ON_SCREEN_ONLY = 1 << 0  # CGWindowListOption
 
 if AVAILABLE:
     _objc = ctypes.PyDLL("/usr/lib/libobjc.A.dylib")
@@ -30,6 +31,15 @@ if AVAILABLE:
     _objc.objc_getClass.argtypes = (ctypes.c_char_p,)
     _objc.sel_registerName.restype = ctypes.c_void_p
     _objc.sel_registerName.argtypes = (ctypes.c_char_p,)
+
+    _graphics = ctypes.PyDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+    _graphics.CGWindowListCopyWindowInfo.restype = ctypes.c_void_p
+    _graphics.CGWindowListCopyWindowInfo.argtypes = (ctypes.c_uint32, ctypes.c_uint32)
+    _graphics.CFRelease = ctypes.PyDLL(
+        "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+    ).CFRelease
+    _graphics.CFRelease.restype = None
+    _graphics.CFRelease.argtypes = (ctypes.c_void_p,)
 
 
 def _send(obj, selector, *args, returns=ctypes.c_void_p):
@@ -128,6 +138,34 @@ def activate():
     for window in _windows():
         if _send(window, b"canBecomeKeyWindow", returns=ctypes.c_bool):
             _post(window, b"makeKeyAndOrderFront:", (ctypes.c_void_p, None))
+
+
+def _number(info, key):
+    """Get a number from the description of a window, 0 if it isn't there."""
+    value = _send(info, b"objectForKey:", (ctypes.c_void_p, ctypes.c_void_p.in_dll(_graphics, key)))
+    return _send(value, b"intValue", returns=ctypes.c_int) if value else 0
+
+
+def front_pid():
+    """Get the process id of the app in front, the one with the menu bar."""
+    workspace = _send(_objc.objc_getClass(b"NSWorkspace"), b"sharedWorkspace")
+    app = _send(workspace, b"frontmostApplication")
+    return _send(app, b"processIdentifier", returns=ctypes.c_int) if app else None
+
+
+def is_on_screen(pid):
+    """Say whether an app has a window on screen: not minimised, hidden or in another Space."""
+    windows = _graphics.CGWindowListCopyWindowInfo(ON_SCREEN_ONLY, 0)
+    if not windows:
+        return True  # can't tell, so don't act on it
+    try:
+        for i in range(_send(windows, b"count", returns=ctypes.c_ulong)):
+            info = _send(windows, b"objectAtIndex:", (ctypes.c_ulong, i))
+            if _number(info, "kCGWindowOwnerPID") == pid and _number(info, "kCGWindowLayer") == 0:
+                return True
+    finally:
+        _graphics.CFRelease(windows)
+    return False
 
 
 def activate_app(pid):

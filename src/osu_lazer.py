@@ -140,6 +140,11 @@ def open_osu():
     return subprocess.run(cmd, env=env, check=False).returncode == 0
 
 
+def reopen_osu():
+    """Bring osu! back when it is running with its window minimised or in another Space, like clicking it in the Dock."""
+    subprocess.Popen(["/usr/bin/open", "-b", OSU_BUNDLE_ID])
+
+
 # --- Mods ---
 
 def rate_from_mods(mods):

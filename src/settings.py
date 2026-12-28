@@ -11,6 +11,7 @@ DEFAULTS = {
     "hide_play": False,
     "hide_spectate": False,
     "hide_replay": False,
+    "hide_away": True,
     "shortcut": (2, shortcut.CONTROL | shortcut.OPTION),  # control-option-D; None for no shortcut
 }
 

@@ -29,7 +29,7 @@ DT, HT, and lazer custom rates are all supported.
 
 The window can be resized, and each view keeps its own size until Daniel is closed.
 
-Daniel stays on top of osu! in full screen too. macOS only allows that for apps without a Dock icon, so Daniel has none: its window follows you to every desktop, and closing it (or Cmd+Q) quits it.
+Daniel stays on top of osu! in full screen too. macOS only allows that for apps without a Dock icon, so Daniel has none: closing its window (or Cmd+Q) quits it.
 
 ### Turn off high precision mouse
 In osu!, go to Settings > Input > Mouse and turn off **High precision mouse**. While it is on, osu! keeps the mouse to itself as long as it is in front, so clicking Daniel on top of it only clicks osu!, for example during a replay. osu! itself recommends keeping it off on macOS. osu!'s cursor sensitivity only applies while it is on, so the cursor may move at a different speed.
@@ -40,7 +40,9 @@ If you would rather leave it on, use the shortcut below.
 Press Control+Option+D while osu! is running to go to Daniel, even if it is minimised or hidden, and again to go back to osu!. To change it, open the settings, click the keys next to "Switch to Daniel" and press the new ones: a function key, or any key together with Control, Option or Command. Delete turns the shortcut off and Escape cancels.
 
 ### Settings
-Click the gear, or press S, to open the settings. Daniel can hide itself while you play a map, spectate or watch a replay (autoplay counts as a replay), each with its own switch. It comes back at the results screen or when you leave. All three are off to begin with.
+Click the gear, or press S, to open the settings. Daniel can hide itself while you play a map, spectate or watch a replay (autoplay counts as a replay), each with its own switch. It comes back at the results screen or when you leave. These are off to begin with.
+
+It also goes away while you are using another app or desktop, or have osu! minimised, and comes back when you return to osu!. Turn "Using another app" off to keep it on screen everywhere, for example to stream it.
 
 "Open Daniel when osu! opens" starts Daniel by itself each time osu! starts, a few seconds later, with mods detected. It adds a small launch agent to `~/Library/LaunchAgents`, which you can also see in System Settings under Login Items. Turning the setting off removes it again, so do that before deleting Daniel.
 

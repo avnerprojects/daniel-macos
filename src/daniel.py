@@ -56,7 +56,7 @@ WINDOW_WIDTH = 650
 COMPACT_HEIGHT = 65
 STATISTICS_HEIGHT = 120
 FULL_HEIGHT = GRAPH_HEIGHT + BAR_HEIGHT
-SETTINGS_HEIGHT = 382
+SETTINGS_HEIGHT = 430
 
 COMPACT_WIDTH = 550
 STATISTICS_WIDTH = 650
@@ -81,6 +81,9 @@ MIN_VIEW_SCALE = 0.5
 RESIZE_REDRAW_MS = 40
 # how often to check whether the window should be hidden.
 ACTIVITY_CHECK_MS = 50
+ON_SCREEN_CHECK_S = 0.25
+# how long Daniel gets to come to the front after being asked for.
+SHOWN_BY_HAND_S = 1.0
 RESIZE_SETTLE_S = 0.3
 
 TITLE = "Daniel by TheBagelOfMan"
@@ -641,14 +644,23 @@ SETTINGS_ROWS = [
     ("hide_play", "Playing a map"),
     ("hide_spectate", "Spectating"),
     ("hide_replay", "Watching a replay"),
+    ("hide_away", "Using another app"),
 ]
+
+AWAY = "away"
 
 _settings_items = []
 _settings_areas = []  # (left, top, right, bottom, action)
 _gear_area = None
 _mode_before_settings = MODE_FULL
 _window_hidden = False
-_shown_by_hand = False  # brought back with the shortcut during gameplay that hides it
+_hide_reason = None  # AWAY or the kind of gameplay, whether or not it is shown in spite of that
+# the reason Daniel was asked for in spite of, and when. that counts for as long as Daniel is in front, and
+# opening it is asking for it, unless macOS did that along with osu!.
+_shown_despite = None if open_with_osu.OPENED_WITH_OSU in os.environ else AWAY
+_shown_at = time.monotonic()
+_osu_on_screen = True
+_next_on_screen_check = 0.0
 
 switch_shortcut = shortcut.Shortcut() if settings is not None else None
 _recording = False  # waiting for the keys of a new shortcut
@@ -729,21 +741,21 @@ def _draw_settings():
         y = 112 + i * 48
         row(y, label, _draw_switch(right, top + scaled(y), settings[key]), lambda key=key: _toggle_setting(key))
 
-    text(left, 256, "With osu!", DIM_FILL, FONT_CONNECTION)
-    y = top + scaled(296)
+    text(left, 304, "With osu!", DIM_FILL, FONT_CONNECTION)
+    y = top + scaled(344)
     if open_with_osu.app_path() is None:  # only Daniel.app can be opened by macOS
-        row(296, "Open Daniel when osu! opens", draw_text(right, y, "Needs Daniel.app", DIM_FILL, FONT_CONNECTION, "e"), None)
+        row(344, "Open Daniel when osu! opens", draw_text(right, y, "Needs Daniel.app", DIM_FILL, FONT_CONNECTION, "e"), None)
     else:
-        row(296, "Open Daniel when osu! opens", _draw_switch(right, y, open_with_osu.is_on()), _toggle_open_with_osu)
+        row(344, "Open Daniel when osu! opens", _draw_switch(right, y, open_with_osu.is_on()), _toggle_open_with_osu)
 
     if _recording:
-        button = _draw_button(right, top + scaled(344), "Press the keys", RATE_FILL)
+        button = _draw_button(right, top + scaled(392), "Press the keys", RATE_FILL)
     else:
         label = shortcut.describe(settings["shortcut"])
         refused = settings["shortcut"] is not None and switch_shortcut.failed == settings["shortcut"]
-        button = _draw_button(right, top + scaled(344), f"{label} won't work, pick another" if refused else label,
+        button = _draw_button(right, top + scaled(392), f"{label} won't work, pick another" if refused else label,
                               RATE_FILL if refused else PREFIX_FILL)
-    row(344, "Switch to Daniel", button, _toggle_recording)
+    row(392, "Switch to Daniel", button, _toggle_recording)
 
 
 def _toggle_setting(key):
@@ -804,12 +816,21 @@ def _watch_shortcut():
 
 def _switch_window():
     """Go to Daniel, wherever its window is, or back to osu! from it."""
-    global _shown_by_hand
+    global _shown_despite
     if macos_window.is_active() and root.state() != "iconic" and not _window_hidden:
-        _shown_by_hand = False
-        macos_window.activate_app(lazer_reader.pid)
+        _shown_despite = None
+        if macos_window.is_on_screen(lazer_reader.pid):
+            macos_window.activate_app(lazer_reader.pid)
+        else:
+            osu_lazer.reopen_osu()
         return
-    _shown_by_hand = True
+    _show_window()
+
+
+def _show_window():
+    """Bring Daniel up and give it the keyboard, whatever it was hidden for."""
+    global _shown_despite, _shown_at
+    _shown_despite, _shown_at = _hide_reason, time.monotonic()
     _update_window()
     if root.state() == "iconic":
         root.deiconify()
@@ -872,13 +893,31 @@ def _update_visibility():
     _update_window()
 
 
+def _is_away(pid, front, now):
+    """Say whether the player has gone from osu! to something else, or minimised it."""
+    global _osu_on_screen, _next_on_screen_check
+    if front not in (pid, os.getpid(), None):
+        return True
+    if now >= _next_on_screen_check:
+        _next_on_screen_check = now + ON_SCREEN_CHECK_S
+        _osu_on_screen = macos_window.is_on_screen(pid)
+    return not _osu_on_screen
+
+
 def _update_window():
-    """Hide the window during the kinds of gameplay picked in the settings."""
-    global _window_hidden, _shown_by_hand
-    activity = lazer_reader.activity
-    if activity is None:
-        _shown_by_hand = False
-    hide = activity is not None and settings[f"hide_{activity}"] and not _shown_by_hand
+    """Hide the window during what is picked in the settings: gameplay, or being away from osu!."""
+    global _window_hidden, _shown_despite, _hide_reason
+    pid, activity, now = lazer_reader.pid, lazer_reader.activity, time.monotonic()
+    front = macos_window.front_pid()
+    if front != os.getpid() and now - _shown_at > SHOWN_BY_HAND_S:
+        _shown_despite = None
+
+    _hide_reason = None
+    if pid is not None and settings["hide_away"] and _is_away(pid, front, now):
+        _hide_reason = AWAY
+    elif activity is not None and settings[f"hide_{activity}"]:
+        _hide_reason = activity
+    hide = _hide_reason is not None and _hide_reason != _shown_despite
     if hide != _window_hidden:
         _window_hidden = hide
         print(f"[Window] {'Hidden' if hide else 'Shown'}")
@@ -987,6 +1026,7 @@ if lazer_reader is not None:
     root.bindtags(("Recorder", *root.bindtags()))
     root.bind_class("Recorder", "<KeyPress>", _record_key)
     root.createcommand("::tk::mac::ShowPreferences", open_settings)  # Cmd+,
+    root.createcommand("::tk::mac::ReopenApplication", _show_window)  # opened again while running
 
 
 # --- Tick loop ---
