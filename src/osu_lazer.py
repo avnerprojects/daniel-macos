@@ -50,6 +50,7 @@ MISSING_RETRY_S = 2.0
 
 LOG_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \[\w+\]: (.*)$")
 BEATMAP_PREFIX = "Game-wide working beatmap updated to "
+CHANGED_PREFIX = "Invalidating working beatmap cache for "
 NO_BEATMAP = "please select or load a beatmap! - no beatmap selected!"
 CLOCK_PREFIX = "GameplayClockContainer "
 # SoloPlayer, ReplayPlayer, MultiplayerPlayer... but not PlayerLoader.
@@ -493,6 +494,11 @@ class LazerReader:
             name = msg[len(BEATMAP_PREFIX):].strip()
             if name != NO_BEATMAP:  # song select passes through this on the way to a real map
                 self._name = name
+                self._file = None
+                self._next_find = 0.0
+        elif msg.startswith(CHANGED_PREFIX):
+            # logged when a map is saved in the editor, which gives it a new file under the same name.
+            if msg[len(CHANGED_PREFIX):].strip() == self._name:
                 self._file = None
                 self._next_find = 0.0
         elif msg.startswith(CLOCK_PREFIX):

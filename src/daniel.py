@@ -1408,19 +1408,23 @@ def _message_timeout_watcher():
             root.after(0, _draw_connection_screen)
 
 
-threading.Thread(target=calculation_loop, daemon=True).start()
-threading.Thread(target=_tosu_watcher, daemon=True).start()
-threading.Thread(target=_source_loop, daemon=True).start()
-threading.Thread(target=_message_timeout_watcher, daemon=True).start()
+def _start():
+    """Start everything else once Tk's loop is running: until then, the other threads can't use Tk."""
+    for loop in (calculation_loop, _tosu_watcher, _source_loop, _message_timeout_watcher):
+        threading.Thread(target=loop, daemon=True).start()
+    if mod_feed is not None:
+        mod_feed.start()
+        _update_title()
+        _update_visibility()
+        _watch_shortcut()
+        # this can wait on macOS for a few seconds after Daniel.app was moved.
+        threading.Thread(
+            target=open_with_osu.keep_up_to_date, args=(open_with_osu.app_path(), lazer_reader.logs_dir), daemon=True
+        ).start()
+        if os.environ.pop(open_with_osu.OPENED_WITH_OSU, None):
+            root.after(200, _return_focus)
 
-if mod_feed is not None:
-    mod_feed.start()
-    root.after(1000, _update_title)
-    root.after(ACTIVITY_CHECK_MS, _update_visibility)
-    root.after(ACTIVITY_CHECK_MS, _watch_shortcut)
-    open_with_osu.keep_up_to_date(open_with_osu.app_path(), lazer_reader.logs_dir)
-    if os.environ.pop(open_with_osu.OPENED_WITH_OSU, None):
-        root.after(200, _return_focus)
 
+root.after(0, _start)
 root.after(16, _tick)
 root.mainloop()

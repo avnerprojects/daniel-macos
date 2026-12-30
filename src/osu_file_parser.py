@@ -1,7 +1,10 @@
+MANIA = 3
+
+
 class parser:
     def __init__(self, file_path):
         self.file_path = file_path
-        self.od = -1
+        self.od = 9
         self.mode = 0  # 3 is osu!mania; files without a Mode line are osu!
         self.column_count = -1
         self.columns = []
@@ -10,55 +13,42 @@ class parser:
         self.note_types = []
 
     def process(self):
-        with open(self.file_path, "r", encoding="utf-8") as f:
-            try:
-                for line in f:
-                    self.read_metadata(f, line)
+        # lines are read by the section they are in, as any of them can be missing: osu!lazer leaves out
+        # the ones that are empty, like Source.
+        section = ""
+        with open(self.file_path, "r", encoding="utf-8-sig", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("//"):
+                    continue
+                if line.startswith("[") and line.endswith("]"):
+                    section = line
+                elif section == "[General]":
+                    self._read_mode(line)
+                elif section == "[Difficulty]":
+                    self._read_column_count(line)
+                elif section == "[HitObjects]" and self.mode == MANIA and self.column_count > 0:
+                    self._parse_hit_object(line)
 
-                    if line.startswith("Mode:"):
-                        self.mode = int(line.split(":")[1])
-
-                    cc = self._read_column_count(line)
-                    if cc != -1:
-                        self.column_count = cc
-
-                    self.od = 9
-
-                    if self.column_count != -1:
-                        self._read_notes(f, line, self.column_count)
-
-            except StopIteration:
-                pass
-
-    def read_metadata(self, f, line):
-        if "[Metadata]" in line:
-            while "Source:" not in line:
-                line = next(f)
+    def _read_mode(self, line):
+        key, _, value = line.partition(":")
+        if key.strip() == "Mode":
+            self.mode = int(value)
 
     def _read_column_count(self, line):
-        if "CircleSize:" not in line:
-            return -1
-        val = line.strip()[-1]
-        if val == "0":
-            val = "10"
-        return int(float(val))
+        key, _, value = line.partition(":")
+        if key.strip() == "CircleSize":
+            self.column_count = round(float(value))
 
-    def _read_notes(self, f, line, column_count):
-        if "[HitObjects]" not in line:
-            return
-        line = next(f)
-        while line is not None:
-            if line.strip():
-                self._parse_hit_object(line, column_count)
-            line = next(f)
-
-    def _parse_hit_object(self, line, column_count):
+    def _parse_hit_object(self, line):
         params = line.split(",")
-        column_width = 512 // column_count
-        self.columns.append(int(float(params[0])) // column_width)
+        column = int(float(params[0]) * self.column_count // 512)
+        # a note on the very edge still belongs to the column next to it.
+        self.columns.append(max(0, min(column, self.column_count - 1)))
         self.note_starts.append(int(float(params[2])))
-        self.note_types.append(int(params[3]))
-        self.note_ends.append(int(float(params[5].split(":")[0])))
+        note_type = int(params[3])
+        self.note_types.append(note_type)
+        self.note_ends.append(int(float(params[5].split(":")[0])) if note_type & 128 else 0)
 
     def get_parsed_data(self):
         return [
